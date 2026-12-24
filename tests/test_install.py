@@ -41,6 +41,8 @@ class InstallCase(unittest.TestCase):
         self.state = self.tmp / "state"
         self.state.mkdir()
         self.log = self.tmp / "claude.log"
+        self.tmpdir = self.tmp / "tmpdir"
+        self.tmpdir.mkdir()
         fake = self.bin / "claude"
         fake.write_text(FAKE_CLAUDE)
         fake.chmod(0o755)
@@ -50,6 +52,7 @@ class InstallCase(unittest.TestCase):
         env = {
             "PATH": path,
             "HOME": str(self.home),
+            "TMPDIR": str(self.tmpdir),
             "FAKE_LOG": str(self.log),
             "FAKE_STATE": str(self.state),
             "GEN0SEC_API_KEY": SENTINEL,
@@ -66,6 +69,9 @@ class InstallCase(unittest.TestCase):
         )
         self.assertNotIn(SENTINEL, proc.stdout + proc.stderr)
         return proc
+
+    def assert_temp_dir_removed(self):
+        self.assertEqual(list(self.tmpdir.iterdir()), [])
 
     def calls(self):
         if not self.log.exists():
@@ -229,6 +235,7 @@ class NoClaudeTest(InstallCase):
             "https://claude.com/product/claude-code", proc.stdout + proc.stderr
         )
         self.assertIn("GEN0SEC_API_KEY", proc.stdout)
+        self.assert_temp_dir_removed()
 
     def test_copy_is_idempotent(self):
         env = {"GEN0SEC_SKILLS_TARBALL": str(self.make_tarball())}
@@ -246,6 +253,7 @@ class NoClaudeTest(InstallCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("--force", proc.stderr)
         self.assertEqual((dest / "SKILL.md").read_text(), "my edits\n")
+        self.assert_temp_dir_removed()
 
     def test_force_overwrites(self):
         dest = self.home / ".claude" / "skills" / SKILL_NAME
@@ -282,6 +290,7 @@ class NoClaudeTest(InstallCase):
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertFalse((self.home / ".claude").exists())
+        self.assert_temp_dir_removed()
 
 
 class PluginManifestTest(unittest.TestCase):
