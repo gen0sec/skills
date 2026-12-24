@@ -143,7 +143,9 @@ unknown filter is a 422, never ignored.
   nothing, up to 100 operations. Use it when an intermediate state is unsafe,
   such as adding allow rules and the drop rule they protect. It does not accept
   `Idempotency-Key`. Give every PUT and DELETE operation an `if_match` (the
-  ETag you read); the helper refuses a batch without them unless `--force`. A failed batch applied nothing and can be resent. Each
+  ETag you read). The helper refuses a batch without one unless `--force`, and
+  it refuses a blank or `*` ETag the same way, because the server treats
+  both as no check. A failed batch applied nothing and can be resent. Each
   operation's error names `operations[i]`.
 - Writes are synchronous. The response is the rule as stored. A deleted rule
   is a 404 afterwards.

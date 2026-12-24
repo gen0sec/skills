@@ -170,6 +170,11 @@ def header_value(value, what):
     return value
 
 
+def usable_etag(value):
+    """The server treats a blank or `*` If-Match as unconditional, so refuse both."""
+    return isinstance(value, str) and value.strip() not in ("", "*")
+
+
 class Client:
     def __init__(self, args, need_key):
         self.base, local = base_url()
@@ -385,13 +390,12 @@ def check_batch(body):
                 f"batch operation {index} is not an object (use --force to send it anyway)."
             )
         method = str(op.get("method", "")).upper()
-        if method in ("PUT", "DELETE"):
-            etag = op.get("if_match")
-            if not isinstance(etag, str) or not etag:
-                raise UsageError(
-                    f"batch operation {index} ({method}) has no if_match. Read the "
-                    "resource, send its ETag as if_match, or pass --force."
-                )
+        if method in ("PUT", "DELETE") and not usable_etag(op.get("if_match")):
+            raise UsageError(
+                f"batch operation {index} ({method}) has no usable if_match "
+                "(missing, blank or *). GET the resource and send its ETag as "
+                "if_match, or pass --force to overwrite on purpose."
+            )
 
 
 def run(args):
@@ -401,6 +405,8 @@ def run(args):
     data = getattr(args, "data", None)
     if args.command == "create" and facts["body"] and data is None:
         raise UsageError("this operation needs a body: pass --data @FILE or -.")
+    if args.command == "create" and data is not None and not facts["body"]:
+        raise UsageError("this operation takes no body: drop --data.")
     body = read_data(data) if data is not None else None
     extra = {}
     if args.command == "create":
@@ -418,6 +424,11 @@ def run(args):
         elif args.idempotency_key:
             raise UsageError("this operation does not accept an Idempotency-Key.")
     if getattr(args, "if_match", None) is not None:
+        if not usable_etag(args.if_match):
+            raise UsageError(
+                "the ETag is blank or *, which the server treats as no check. GET "
+                "the resource for its ETag, or use --force to overwrite on purpose."
+            )
         extra["If-Match"] = header_value(args.if_match, "the ETag")
 
     client = Client(args, need_key=not args.dry_run)

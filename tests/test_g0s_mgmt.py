@@ -445,6 +445,31 @@ class WriteTest(unittest.TestCase):
             self.assertEqual(r.returncode, 2, op)
             self.assertIn("if_match", r.stderr)
 
+    def test_batch_refuses_blank_wildcard_and_non_string_if_match(self):
+        for etag in (" ", "   ", "*", " * ", 1):
+            for method in ("PUT", "DELETE"):
+                op = {"method": method, "path": f"waf-rules/{RULE}", "if_match": etag}
+                with Stub() as s:
+                    r = run(
+                        ["create", BATCH, "--data", "-"],
+                        s.url,
+                        stdin=json.dumps({"operations": [op]}),
+                    )
+                    self.assertEqual(len(s.requests), 0, (method, etag))
+                self.assertEqual(r.returncode, 2, (method, etag))
+                self.assertIn("if_match", r.stderr)
+
+    def test_batch_sends_a_real_quoted_etag(self):
+        op = {"method": "DELETE", "path": f"waf-rules/{RULE}", "if_match": '"3"'}
+        with Stub() as s:
+            r = run(
+                ["create", BATCH, "--data", "-"],
+                s.url,
+                stdin=json.dumps({"operations": [op]}),
+            )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(s.requests), 1)
+
     def test_batch_that_is_not_an_operations_list_is_refused(self):
         for payload in ("{}", "[]", '{"operations": [1]}', '{"operations": {}}'):
             with Stub() as s:
@@ -558,15 +583,25 @@ class WriteTest(unittest.TestCase):
             self.assertEqual(len(s.requests), 0)
         self.assertEqual((r1.returncode, r2.returncode), (2, 2))
 
-    def test_an_empty_if_match_is_refused_and_nothing_is_sent(self):
+    def test_a_blank_or_wildcard_if_match_is_refused_and_nothing_is_sent(self):
+        for etag in ("", " ", "   ", "*", " * "):
+            with Stub() as s:
+                r1 = run(["delete", ONE, "--if-match", etag], s.url)
+                r2 = run(
+                    ["replace", ONE, "--data", "-", "--if-match", etag],
+                    s.url,
+                    stdin="{}",
+                )
+                self.assertEqual(len(s.requests), 0, repr(etag))
+            self.assertEqual((r1.returncode, r2.returncode), (2, 2), repr(etag))
+            self.assertIn("ETag", r1.stderr)
+            self.assertIn("--force", r1.stderr)
+
+    def test_data_on_a_bodiless_action_is_refused(self):
         with Stub() as s:
-            r1 = run(["delete", ONE, "--if-match", ""], s.url)
-            r2 = run(
-                ["replace", ONE, "--data", "-", "--if-match", ""], s.url, stdin="{}"
-            )
+            r = run(["create", APPROVE, "--data", "-"], s.url, stdin="{}")
             self.assertEqual(len(s.requests), 0)
-        self.assertEqual((r1.returncode, r2.returncode), (2, 2))
-        self.assertIn("ETag", r1.stderr)
+        self.assertEqual(r.returncode, 2)
 
     def test_if_match_and_force_together_are_refused(self):
         r = run(["delete", ONE, "--force", "--if-match", '"v1"', "--dry-run"])
