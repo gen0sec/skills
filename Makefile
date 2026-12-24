@@ -1,0 +1,26 @@
+PYTHON ?= python3
+
+.DEFAULT_GOAL := help
+
+.PHONY: help install test lint fmt clean
+
+help: ## List the targets
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
+
+install: ## Install the development tools (ruff)
+	$(PYTHON) -m pip install ruff
+
+test: ## Run the tests
+	$(PYTHON) -m unittest discover -s tests -v
+
+lint: ## Check formatting and style
+	ruff check .
+	ruff format --check .
+	$(PYTHON) -m json.tool .claude-plugin/marketplace.json > /dev/null
+
+fmt: ## Format the Python code
+	ruff format .
+
+clean: ## Remove caches
+	find . -name __pycache__ -type d -prune -exec rm -rf {} +
+	rm -rf .ruff_cache
