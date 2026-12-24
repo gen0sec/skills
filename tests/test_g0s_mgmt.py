@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,8 @@ WS = "11111111-2222-4333-8444-555555555555"
 RULE = "66666666-7777-4888-8999-aaaaaaaaaaaa"
 RULES = f"/management/v1/workspaces/{WS}/waf-rules"
 ONE = f"{RULES}/{RULE}"
+BATCH = f"/management/v1/workspaces/{WS}/batch"
+APPROVE = f"/management/v1/workspaces/{WS}/lateral-detections/{RULE}/approve"
 
 
 class Stub:
@@ -149,10 +152,11 @@ class KeyHandlingTest(unittest.TestCase):
     def test_key_never_in_a_usage_error(self):
         r = run(["get", "/management/v1/nope"], "http://127.0.0.1:9")
         self.assertEqual(r.returncode, 2)
+        self.assertIn("is not an operation in references/operations.md", r.stderr)
         self.assertNotIn(KEY, r.stdout + r.stderr)
 
     def test_key_never_in_a_connection_error(self):
-        r = run(["get", ONE], "http://127.0.0.1:9", env={"GEN0SEC_TIMEOUT": "2"})
+        r = run(["get", ONE], "http://127.0.0.1:9")
         self.assertEqual(r.returncode, 1)
         self.assertNotIn(KEY, r.stdout + r.stderr)
         self.assertNotIn("Traceback", r.stderr)
@@ -172,9 +176,46 @@ class KeyHandlingTest(unittest.TestCase):
     def test_empty_key_exits_2(self):
         r = run(["get", ONE], "http://127.0.0.1:9", key="  ")
         self.assertEqual(r.returncode, 2)
+        self.assertIn("GEN0SEC_API_KEY is not set", r.stderr)
 
 
 class TransportTest(unittest.TestCase):
+    def test_localhost_requests_bypass_a_configured_proxy(self):
+        captured = []
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(5)
+        listener.settimeout(0.2)
+        stop = threading.Event()
+
+        def capture():
+            while not stop.is_set():
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    continue
+                captured.append(conn.recv(4096))
+                conn.close()
+
+        thread = threading.Thread(target=capture, daemon=True)
+        thread.start()
+        proxy = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        try:
+            with Stub() as s:
+                r = run(
+                    ["get", ONE, "--timeout", "5"],
+                    s.url,
+                    env={"http_proxy": proxy, "HTTP_PROXY": proxy},
+                )
+                seen = len(s.requests)
+        finally:
+            stop.set()
+            thread.join()
+            listener.close()
+        self.assertEqual(captured, [])
+        self.assertEqual(seen, 1)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_redirect_is_refused_and_the_key_is_not_forwarded(self):
         with Stub() as target:
 
@@ -381,8 +422,93 @@ class WriteTest(unittest.TestCase):
     def test_batch_gets_no_idempotency_key(self):
         batch = f"/management/v1/workspaces/{WS}/batch"
         with Stub() as s:
-            run(["create", batch, "--data", "-"], s.url, stdin="{}")
+            run(
+                ["create", batch, "--data", "-"],
+                s.url,
+                stdin='{"operations": [{"method": "POST", "path": "waf-rules"}]}',
+            )
         self.assertNotIn("idempotency-key", s.requests[0]["headers"])
+
+    def test_batch_with_put_or_delete_needs_an_if_match_on_each(self):
+        bad = (
+            {"method": "PUT", "path": f"waf-rules/{RULE}", "body": {}},
+            {"method": "DELETE", "path": f"waf-rules/{RULE}"},
+            {"method": "DELETE", "path": f"waf-rules/{RULE}", "if_match": ""},
+            {"method": "put", "path": f"waf-rules/{RULE}", "body": {}},
+        )
+        for op in bad:
+            good = {"method": "DELETE", "path": "x", "if_match": '"v1"'}
+            payload = json.dumps({"operations": [good, op]})
+            with Stub() as s:
+                r = run(["create", BATCH, "--data", "-"], s.url, stdin=payload)
+                self.assertEqual(len(s.requests), 0, op)
+            self.assertEqual(r.returncode, 2, op)
+            self.assertIn("if_match", r.stderr)
+
+    def test_batch_that_is_not_an_operations_list_is_refused(self):
+        for payload in ("{}", "[]", '{"operations": [1]}', '{"operations": {}}'):
+            with Stub() as s:
+                r = run(["create", BATCH, "--data", "-"], s.url, stdin=payload)
+                self.assertEqual(len(s.requests), 0, payload)
+            self.assertEqual(r.returncode, 2, payload)
+
+    def test_batch_is_sent_when_every_write_has_an_if_match(self):
+        ops = [
+            {"method": "POST", "path": "waf-rules", "body": {}},
+            {
+                "method": "PUT",
+                "path": f"waf-rules/{RULE}",
+                "if_match": '"a"',
+                "body": {},
+            },
+            {"method": "DELETE", "path": f"waf-rules/{RULE}", "if_match": '"b"'},
+        ]
+        with Stub() as s:
+            r = run(
+                ["create", BATCH, "--data", "-"],
+                s.url,
+                stdin=json.dumps({"operations": ops}),
+            )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(s.requests[0]["body"])["operations"], ops)
+
+    def test_batch_force_allows_writes_without_if_match(self):
+        ops = [{"method": "DELETE", "path": f"waf-rules/{RULE}"}]
+        with Stub() as s:
+            r = run(
+                ["create", BATCH, "--data", "-", "--force"],
+                s.url,
+                stdin=json.dumps({"operations": ops}),
+            )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(s.requests), 1)
+
+    def test_force_is_only_for_the_batch_endpoint(self):
+        with Stub() as s:
+            r = run(["create", RULES, "--data", "-", "--force"], s.url, stdin="{}")
+            self.assertEqual(len(s.requests), 0)
+        self.assertEqual(r.returncode, 2)
+
+    def test_an_action_without_a_body_sends_no_body_and_no_idempotency_key(self):
+        with Stub() as s:
+            r = run(["create", APPROVE], s.url)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        req = s.requests[0]
+        self.assertEqual(req["method"], "POST")
+        self.assertEqual(req["body"], b"")
+        self.assertNotIn("idempotency-key", req["headers"])
+        self.assertNotIn("content-type", req["headers"])
+
+    def test_an_action_refuses_an_idempotency_key(self):
+        r = run(["create", APPROVE, "--idempotency-key", "k", "--dry-run"])
+        self.assertEqual(r.returncode, 2)
+
+    def test_create_without_data_is_refused_where_a_body_is_needed(self):
+        with Stub() as s:
+            r = run(["create", RULES], s.url)
+            self.assertEqual(len(s.requests), 0)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--data", r.stderr)
 
     def test_data_from_a_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -431,6 +557,16 @@ class WriteTest(unittest.TestCase):
             r2 = run(["delete", ONE], s.url)
             self.assertEqual(len(s.requests), 0)
         self.assertEqual((r1.returncode, r2.returncode), (2, 2))
+
+    def test_an_empty_if_match_is_refused_and_nothing_is_sent(self):
+        with Stub() as s:
+            r1 = run(["delete", ONE, "--if-match", ""], s.url)
+            r2 = run(
+                ["replace", ONE, "--data", "-", "--if-match", ""], s.url, stdin="{}"
+            )
+            self.assertEqual(len(s.requests), 0)
+        self.assertEqual((r1.returncode, r2.returncode), (2, 2))
+        self.assertIn("ETag", r1.stderr)
 
     def test_if_match_and_force_together_are_refused(self):
         r = run(["delete", ONE, "--force", "--if-match", '"v1"', "--dry-run"])

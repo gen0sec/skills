@@ -65,23 +65,33 @@ There is no PATCH. Every operation of every resource is listed in
 Use `scripts/g0s_mgmt.py` (Python 3, standard library only) instead of raw
 curl. It reads the key from `GEN0SEC_API_KEY` and nowhere else, never prints
 it, refuses redirects and plain `http` except on localhost, and accepts only
-the paths listed in [operations](references/operations.md). Run it from the
-skill directory, or give its full path.
+the paths listed in [operations](references/operations.md). Call it by the
+skill's absolute base directory (the one Claude is given when the skill
+loads), never by a relative path: the working directory is not the skill's.
 
 ```sh
-S=scripts/g0s_mgmt.py
+S="<skill base dir>/scripts/g0s_mgmt.py"
 P=/management/v1/workspaces/$WORKSPACE_ID/waf-rules
 
-python3 $S get     $P/$RULE_ID                   # one rule, with its ETag
-python3 $S list    $P --query enabled=true       # every page
-python3 $S create  $P --data @rule.json [--idempotency-key KEY]
-python3 $S replace $P/$RULE_ID --data @rule.json --if-match '"ETAG"'
-python3 $S delete  $P/$RULE_ID --if-match '"ETAG"'
+python3 "$S" get     $P/$RULE_ID                   # one rule, with its ETag
+python3 "$S" list    $P --query enabled=true       # every page
+python3 "$S" create  $P --data @/abs/path/rule.json [--idempotency-key KEY]
+python3 "$S" create  $P/$ID/approve               # an action: no body
+python3 "$S" replace $P/$RULE_ID --data @/abs/path/rule.json --if-match '"ETAG"'
+python3 "$S" delete  $P/$RULE_ID --if-match '"ETAG"'
 ```
 
-- `--data` takes `@file` or `-` (standard input), and must be JSON.
-- `create` sends a new `Idempotency-Key` (a UUID) unless you pass one. The
-  batch path gets none.
+- `--data` takes `@file` or `-` (standard input), and must be JSON. Give the
+  file as an absolute path, or use `-`, because the working directory is not
+  the skill's.
+- `create` sends a new `Idempotency-Key` (a UUID) unless you pass one, and only
+  for operations that declare it. Actions such as approve and dismiss take no
+  body and no key: leave `--data` out. An operation that needs a body refuses
+  to run without `--data`. The columns `Body` and `Headers` of
+  [operations](references/operations.md) say which is which.
+- `create` on the batch path refuses (exit 2, nothing sent) a batch with a
+  PUT or DELETE operation that has no non-empty `if_match`. `--force` sends it
+  anyway; use it only when the user says to overwrite.
 - `replace` and `delete` need `--if-match ETAG` or `--force`. Prefer
   `--if-match`; use `--force` only when the user says to overwrite.
 - `--dry-run` prints the method, URL, headers (the key is redacted) and body,
@@ -113,7 +123,7 @@ unknown filter is a 422, never ignored.
   key with a different body is rejected. If the created rule was deleted in
   the meantime, the retry is `409 conflict`: use a new key.
 - **Replace and delete: send `If-Match`.** The helper requires it (or
-  `--force`). Read the rule first (GET), keep
+  `--force`; an empty `--if-match` is refused). Read the rule first (GET), keep
   its `ETag`, and send it back as `If-Match`. If the rule changed since, the
   write fails with `412 version_conflict`. On a 412, GET the rule again, show
   the user what changed, and ask again before retrying. Never retry a 412
@@ -132,7 +142,8 @@ unknown filter is a 422, never ignored.
   replaces and deletes across resource types in one transaction, all or
   nothing, up to 100 operations. Use it when an intermediate state is unsafe,
   such as adding allow rules and the drop rule they protect. It does not accept
-  `Idempotency-Key`. A failed batch applied nothing and can be resent. Each
+  `Idempotency-Key`. Give every PUT and DELETE operation an `if_match` (the
+  ETag you read); the helper refuses a batch without them unless `--force`. A failed batch applied nothing and can be resent. Each
   operation's error names `operations[i]`.
 - Writes are synchronous. The response is the rule as stored. A deleted rule
   is a 404 afterwards.

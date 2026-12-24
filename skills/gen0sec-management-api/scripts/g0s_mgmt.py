@@ -26,7 +26,10 @@ MAX_PAGES = 100
 MAX_RESPONSE = 16 * 1024 * 1024
 MAX_BODY = 4 * 1024 * 1024
 OPERATIONS_MD = Path(__file__).resolve().parent.parent / "references" / "operations.md"
-OPERATION_ROW = re.compile(r"^\|\s*(GET|POST|PUT|DELETE)\s*\|\s*`([^`]+)`")
+OPERATION_ROW = re.compile(
+    r"^\|\s*(GET|POST|PUT|DELETE)\s*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|"
+    r"[^|]*\|\s*(yes|no)\s*\|([^|]*)\|"
+)
 SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~-]*$")
 QUERY_KEY = re.compile(r"^[A-Za-z0-9_.\[\]-]+$")
 
@@ -85,7 +88,11 @@ def base_url():
 
 
 def operations():
-    """Return {method: [path segments template]} from references/operations.md."""
+    """Return {method: [(path segments, facts)]} from references/operations.md.
+
+    The facts are the operation id, whether it takes a body and the headers it
+    declares.
+    """
     try:
         text = OPERATIONS_MD.read_text(encoding="utf-8")
     except OSError as exc:
@@ -94,14 +101,21 @@ def operations():
     for line in text.splitlines():
         match = OPERATION_ROW.match(line)
         if match:
-            ops.setdefault(match.group(1), []).append(match.group(2).split("/"))
+            facts = {
+                "operation": match.group(3),
+                "body": match.group(4) == "yes",
+                "headers": set(re.findall(r"`([^`]+)`", match.group(5))),
+            }
+            ops.setdefault(match.group(1), []).append(
+                (match.group(2).split("/"), facts)
+            )
     if not ops:
         raise UsageError(f"{OPERATIONS_MD} lists no operations")
     return ops
 
 
 def check_path(path, method):
-    """Accept only a path that matches a documented operation for the method."""
+    """Return the facts of the documented operation that matches, or refuse."""
     if not path.startswith("/management/v1/") or path.endswith("/"):
         raise UsageError(
             "PATH must start with /management/v1/ and name an API resource."
@@ -110,12 +124,12 @@ def check_path(path, method):
     for seg in segments[1:]:
         if seg in (".", "..") or not SEGMENT.match(seg):
             raise UsageError(f"PATH has an invalid segment: {seg!r}")
-    for template in operations().get(method, []):
+    for template, facts in operations().get(method, []):
         if len(template) == len(segments) and all(
             t == s or (t.startswith("{") and t.endswith("}"))
             for t, s in zip(template, segments)
         ):
-            return
+            return facts
     raise UsageError(
         f"{method} {path} is not an operation in references/operations.md."
     )
@@ -320,7 +334,12 @@ def build_parser():
                 "--query", action="append", metavar="K=V", help="query parameter"
             )
         if data:
-            p.add_argument("--data", required=True, metavar="@FILE|-", help="JSON body")
+            p.add_argument(
+                "--data",
+                required=data == "required",
+                metavar="@FILE|-",
+                help="JSON body",
+            )
         if guard:
             g = p.add_mutually_exclusive_group(required=True)
             g.add_argument("--if-match", metavar="ETAG", help="the ETag you read")
@@ -331,9 +350,14 @@ def build_parser():
 
     add("get", "read one resource or a collection page", query=True)
     add("list", "read every page of a collection", query=True)
-    create = add("create", "create a resource", data=True)
+    create = add("create", "create a resource or run an action (POST)", data="optional")
     create.add_argument("--idempotency-key", metavar="KEY", help="default: a new UUID")
-    add("replace", "replace a resource (PUT)", data=True, guard=True)
+    create.add_argument(
+        "--force",
+        action="store_true",
+        help="batch only: allow PUT and DELETE operations without if_match",
+    )
+    add("replace", "replace a resource (PUT)", data="required", guard=True)
     add("delete", "delete a resource", guard=True)
     return parser
 
@@ -347,23 +371,53 @@ METHODS = {
 }
 
 
+def check_batch(body):
+    """Refuse a batch whose PUT or DELETE operations lack a non-empty if_match."""
+    operations = body.get("operations") if isinstance(body, dict) else None
+    if not isinstance(operations, list):
+        raise UsageError(
+            "the batch body must be an object with an operations list "
+            "(use --force to send it anyway)."
+        )
+    for index, op in enumerate(operations):
+        if not isinstance(op, dict):
+            raise UsageError(
+                f"batch operation {index} is not an object (use --force to send it anyway)."
+            )
+        method = str(op.get("method", "")).upper()
+        if method in ("PUT", "DELETE"):
+            etag = op.get("if_match")
+            if not isinstance(etag, str) or not etag:
+                raise UsageError(
+                    f"batch operation {index} ({method}) has no if_match. Read the "
+                    "resource, send its ETag as if_match, or pass --force."
+                )
+
+
 def run(args):
     method = METHODS[args.command]
-    check_path(args.path, method)
+    facts = check_path(args.path, method)
     query = parse_query(getattr(args, "query", None))
-    body = read_data(args.data) if hasattr(args, "data") else None
+    data = getattr(args, "data", None)
+    if args.command == "create" and facts["body"] and data is None:
+        raise UsageError("this operation needs a body: pass --data @FILE or -.")
+    body = read_data(data) if data is not None else None
     extra = {}
     if args.command == "create":
-        is_batch = args.path.endswith("/batch")
-        if is_batch and args.idempotency_key:
-            raise UsageError("the batch endpoint does not accept an Idempotency-Key.")
-        if not is_batch:
+        is_batch = facts["operation"] == "apply-batch"
+        if args.force and not is_batch:
+            raise UsageError("--force on create is only for the batch endpoint.")
+        if is_batch and not args.force:
+            check_batch(body)
+        if "Idempotency-Key" in facts["headers"]:
             extra["Idempotency-Key"] = header_value(
                 args.idempotency_key or str(uuid.uuid4()), "the Idempotency-Key"
             )
             if len(extra["Idempotency-Key"]) > 255:
                 raise UsageError("the Idempotency-Key is longer than 255 characters.")
-    if getattr(args, "if_match", None):
+        elif args.idempotency_key:
+            raise UsageError("this operation does not accept an Idempotency-Key.")
+    if getattr(args, "if_match", None) is not None:
         extra["If-Match"] = header_value(args.if_match, "the ETag")
 
     client = Client(args, need_key=not args.dry_run)
