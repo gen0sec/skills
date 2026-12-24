@@ -12,7 +12,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import gen_operations
 
-SKILL_DIR = ROOT / "skills" / "gen0sec-management-api"
+SKILLS_DIR = ROOT / "skills"
+SKILL_DIR = SKILLS_DIR / "gen0sec-management-api"
 SKILL_MD = SKILL_DIR / "SKILL.md"
 REFERENCES = SKILL_DIR / "references"
 OPERATIONS_MD = REFERENCES / "operations.md"
