@@ -32,6 +32,10 @@ https://api.gen0sec.com/management/v1/openapi.json
 
 Every path starts with `/management/v1`. `{workspace_id}` is the workspace UUID
 and `{id}` the resource UUID.
+
+`Body` says whether the operation takes a request body. `Headers` lists the
+headers it declares (`Idempotency-Key`, `If-Match`). The helper script reads
+both columns.
 """
 
 
@@ -61,6 +65,20 @@ def _cell(text):
     return " ".join(str(text).split()).replace("|", "\\|")
 
 
+def header_names(spec, item, op):
+    """The header parameters an operation declares, sorted."""
+    names = []
+    for param in item.get("parameters", []) + op.get("parameters", []):
+        if "$ref" in param:
+            node = spec
+            for part in param["$ref"].lstrip("#/").split("/"):
+                node = node[part]
+            param = node
+        if param.get("in") == "header":
+            names.append(param["name"])
+    return sorted(names)
+
+
 def render(spec):
     groups = {}
     for path, item in spec["paths"].items():
@@ -74,17 +92,22 @@ def render(spec):
     out = [HEADER]
     for tag in sorted(groups):
         out.append(f"\n## {tag}\n")
-        out.append("| Method | Path | Operation | Permission | Summary |")
-        out.append("|---|---|---|---|---|")
+        out.append(
+            "| Method | Path | Operation | Permission | Body | Headers | Summary |"
+        )
+        out.append("|---|---|---|---|---|---|---|")
         rows = sorted(groups[tag], key=lambda r: (r[0], METHODS.index(r[1])))
         for path, method, op in rows:
             perm = op.get("x-required-permission")
+            headers = header_names(spec, spec["paths"][path], op)
             out.append(
-                "| {} | `{}` | `{}` | {} | {} |".format(
+                "| {} | `{}` | `{}` | {} | {} | {} | {} |".format(
                     method.upper(),
                     path,
                     op.get("operationId", ""),
                     f"`{perm}`" if perm else "see description",
+                    "yes" if op.get("requestBody") else "no",
+                    ", ".join(f"`{h}`" for h in headers) or "none",
                     _cell(op.get("summary", "")),
                 )
             )

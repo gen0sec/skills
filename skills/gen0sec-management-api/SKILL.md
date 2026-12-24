@@ -15,15 +15,15 @@ kind works for the others.
    Never ask the user for the key in the conversation. Never print it, echo
    it, write it to a file or put it in a command line. If the variable is not
    set, tell the user to set it in their shell and restart the session.
-2. **Confirm before every write.** Before any create, replace or delete, show
-   the user the method, the full URL and the JSON body, and wait for a clear
-   yes. Reads (GET) need no confirmation. A delete or a replace of a rule that
+2. **Confirm before every write.** Before running `create`, `replace` or
+   `delete`, run it with `--dry-run`, show the user the method, the full URL
+   and the JSON body, and wait for a clear yes. Reads (GET) need no confirmation. A delete or a replace of a rule that
    is in use can change what the firewall allows, so say what it will do.
 3. **Do not guess schemas.** Fetch the specification (no key needed) and read
    the exact fields, enums and limits for the kind you are about to write:
 
    ```sh
-   curl -sS "${GEN0SEC_BASE_URL:-https://api.gen0sec.com}/management/v1/openapi.yaml"
+   curl -sS "${GEN0SEC_API_URL:-https://api.gen0sec.com}/management/v1/openapi.yaml"
    ```
 
    The JSON form is at `/management/v1/openapi.json`.
@@ -32,7 +32,8 @@ kind works for the others.
 ## Connect
 
 - Base URL: `https://api.gen0sec.com`. The environment variable
-  `GEN0SEC_BASE_URL` overrides it, for another deployment. Use `https` only.
+  `GEN0SEC_API_URL` overrides it, for another deployment. Use `https` only
+  (the helper also allows `http` on localhost).
 - Authentication: `Authorization: Bearer $GEN0SEC_API_KEY`. The key belongs to
   one workspace and carries permissions such as `waf:read`. A call outside the
   key's workspace is `403 scope_mismatch`; a missing permission is
@@ -59,19 +60,56 @@ Each resource, for example `waf-rules`, has:
 There is no PATCH. Every operation of every resource is listed in
 [operations](references/operations.md), with its permission.
 
+## The helper script
+
+Use `scripts/g0s_mgmt.py` (Python 3, standard library only) instead of raw
+curl. It reads the key from `GEN0SEC_API_KEY` and nowhere else, never prints
+it, refuses redirects and plain `http` except on localhost, and accepts only
+the paths listed in [operations](references/operations.md). Call it by the
+skill's absolute base directory (the one Claude is given when the skill
+loads), never by a relative path: the working directory is not the skill's.
+
 ```sh
-# list (read-only, no confirmation needed)
-curl -sS -H "Authorization: Bearer $GEN0SEC_API_KEY" \
-  "${GEN0SEC_BASE_URL:-https://api.gen0sec.com}/management/v1/workspaces/$WORKSPACE_ID/waf-rules?page_size=50"
+S="<skill base dir>/scripts/g0s_mgmt.py"
+P=/management/v1/workspaces/$WORKSPACE_ID/waf-rules
+
+python3 "$S" get     $P/$RULE_ID                   # one rule, with its ETag
+python3 "$S" list    $P --query enabled=true       # every page
+python3 "$S" create  $P --data @/abs/path/rule.json [--idempotency-key KEY]
+python3 "$S" create  $P/$ID/approve               # an action: no body
+python3 "$S" replace $P/$RULE_ID --data @/abs/path/rule.json --if-match '"ETAG"'
+python3 "$S" delete  $P/$RULE_ID --if-match '"ETAG"'
 ```
 
-Never write the key into the command. The shell expands `$GEN0SEC_API_KEY`
-from the environment, and the key stays out of the transcript.
+- `--data` takes `@file` or `-` (standard input), and must be JSON. Give the
+  file as an absolute path, or use `-`, because the working directory is not
+  the skill's.
+- `create` sends a new `Idempotency-Key` (a UUID) unless you pass one, and only
+  for operations that declare it. Actions such as approve and dismiss take no
+  body and no key: leave `--data` out. An operation that needs a body refuses
+  to run without `--data`. The columns `Body` and `Headers` of
+  [operations](references/operations.md) say which is which.
+- `create` on the batch path refuses (exit 2, nothing sent) a batch with a
+  PUT or DELETE operation that has no non-empty `if_match`. `--force` sends it
+  anyway; use it only when the user says to overwrite.
+- `replace` and `delete` need `--if-match ETAG` or `--force`. Prefer
+  `--if-match`; use `--force` only when the user says to overwrite.
+- `--dry-run` prints the method, URL, headers (the key is redacted) and body,
+  and sends nothing. Use it to show the user what a write will do.
+- Output is JSON on stdout: `{"status", "etag", "location", "body"}`. An
+  error goes to stderr as `HTTP <status> <code>: <detail>`, followed by the
+  field errors. Exit codes: 0 success, 1 API or network error, 2 wrong usage
+  or environment (no key, bad path).
+
+Never write the key into a command. The helper reads it from the environment,
+and the key stays out of the transcript.
 
 ## Pagination
 
 Lists return `{"items": [...], "next_page_token": "..."}`. Pass the token back
-as `page_token`, with the same filters. `page_size` is 1 to 100 and defaults
+as `page_token`, with the same filters. The helper's `list` does this for you
+and stops after 100 pages (`"truncated": true`, with the next token) or when
+the API repeats a token (exit 1). `page_size` is 1 to 100 and defaults
 to 50. The token is absent or empty on the last page. Stop when you have the
 rule you need; do not page through a large list without a reason. Filters are
 resource specific (for example `name`, `action`, `enabled`, `tags`); an
@@ -79,12 +117,13 @@ unknown filter is a 422, never ignored.
 
 ## Safe writes
 
-- **Create: send `Idempotency-Key`.** Use a fresh random string (a UUID) per
+- **Create: send `Idempotency-Key`.** The helper does. Use a fresh random string (a UUID) per
   intended create, at most 255 characters. A retry with the same key and body
   within 24 hours returns the first result and creates nothing more. The same
   key with a different body is rejected. If the created rule was deleted in
   the meantime, the retry is `409 conflict`: use a new key.
-- **Replace and delete: send `If-Match`.** Read the rule first (GET), keep
+- **Replace and delete: send `If-Match`.** The helper requires it (or
+  `--force`; an empty `--if-match` is refused). Read the rule first (GET), keep
   its `ETag`, and send it back as `If-Match`. If the rule changed since, the
   write fails with `412 version_conflict`. On a 412, GET the rule again, show
   the user what changed, and ask again before retrying. Never retry a 412
@@ -103,7 +142,10 @@ unknown filter is a 422, never ignored.
   replaces and deletes across resource types in one transaction, all or
   nothing, up to 100 operations. Use it when an intermediate state is unsafe,
   such as adding allow rules and the drop rule they protect. It does not accept
-  `Idempotency-Key`. A failed batch applied nothing and can be resent. Each
+  `Idempotency-Key`. Give every PUT and DELETE operation an `if_match` (the
+  ETag you read). The helper refuses a batch without one unless `--force`, and
+  it refuses a blank or `*` ETag the same way, because the server treats
+  both as no check. A failed batch applied nothing and can be resent. Each
   operation's error names `operations[i]`.
 - Writes are synchronous. The response is the rule as stored. A deleted rule
   is a 404 afterwards.
@@ -158,8 +200,9 @@ rely on the API's own 422.
 1. Read the current state (list or get) and show the user the relevant rule.
 2. Fetch the spec if the schema is not already in front of you.
 3. Draft the change. Check any expression.
-4. Show method, URL and body. Wait for the user's yes.
-5. Send it with `Idempotency-Key` (create) or `If-Match` (replace, delete).
+4. Run the write with `--dry-run`, show it, and wait for the user's yes.
+5. Run it without `--dry-run`: `create` (it sends `Idempotency-Key`) or
+   `replace` and `delete` with `--if-match`.
 6. Read the response. Report the status, the rule `id` and its new `ETag`. On
    an error, report the `code` and `detail`, and see
    [errors](references/errors.md) before retrying.
@@ -172,6 +215,3 @@ rely on the API's own 422.
   do for each.
 - [operations](references/operations.md): every path, method and permission,
   generated from the public specification.
-
-The helper script `scripts/g0s_mgmt.py` arrives in a later release. Until then
-use the curl examples above.
