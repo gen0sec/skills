@@ -59,6 +59,7 @@ The installer runs these:
 
 ```sh
 claude plugin marketplace add gen0sec/skills --scope user
+claude plugin marketplace update gen0sec-skills
 claude plugin install gen0sec@gen0sec-skills --scope user
 ```
 
@@ -70,9 +71,9 @@ claude mcp add --transport http --scope user gen0sec https://mcp.gen0sec.com/mcp
 ```
 
 Inside Claude Code, the plugin commands are
-`/plugin marketplace add gen0sec/skills` and
-`/plugin install gen0sec@gen0sec-skills`. On Claude Code 2.1.275 or later,
-`/plugin install gen0sec --marketplace gen0sec/skills` does both steps.
+`/plugin marketplace add gen0sec/skills`,
+`/plugin marketplace update gen0sec-skills` and
+`/plugin install gen0sec@gen0sec-skills`.
 
 ### By copying skills
 
@@ -88,14 +89,15 @@ from the `--no-skill` command above.
 ### Renamed plugin
 
 The plugin was called `gen0sec-management-api` and is now `gen0sec`, with
-every skill in this repository. If you installed the old name, replace it:
+every skill in this repository. If you installed the old name, refresh the
+marketplace and restart Claude Code:
 
 ```sh
-claude plugin uninstall gen0sec-management-api@gen0sec-skills
-claude plugin install gen0sec@gen0sec-skills
+claude plugin marketplace update gen0sec-skills
 ```
 
-The marketplace also lists the old name as renamed to `gen0sec`.
+The marketplace lists `gen0sec-management-api` as renamed to `gen0sec`, so the
+refresh moves your install to the new name.
 
 ### Uninstall
 

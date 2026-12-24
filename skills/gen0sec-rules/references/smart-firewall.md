@@ -11,7 +11,8 @@ tool call.
 - The only `http.` fields are `http.host`, `http.method`, `http.path` and
   `http.user_agent`.
 - The rest are connection and fingerprint fields, in the families `ip.*`,
-  `tcp.*`, `tls.*`, `ja4*`, `threat.*`, `ids.*`, `ml.*` and `flow.*`.
+  `tcp.*`, `udp.*`, `tls.*`, `dns.*`, `ja4*`, `threat.*`, `ids.*`, `ml.*`,
+  `flow.*`, `edge.*` and `identity.*`.
 - Call `get_rule_fields` with `rule_type` `smart_firewall` for the full,
   current list and the type of each field. The static
   `smartfirewallcontext://fields` resource is a copy of it and can lag.

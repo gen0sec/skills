@@ -184,6 +184,8 @@ main() {
         # The plugin declares the MCP server in its .mcp.json, so installing it
         # connects the server. `claude mcp add` would make a second one.
         run claude plugin marketplace add "$REPO" --scope "$SCOPE"
+        # `add` does not refetch a marketplace the machine already knows.
+        run claude plugin marketplace update "$MARKETPLACE"
         run claude plugin install "$PLUGIN@$MARKETPLACE" --scope "$SCOPE"
         if [ "$WANT_MCP" = 0 ]; then
             say "The plugin bundles the Gen0Sec MCP server. To keep it off, toggle it off in /mcp."

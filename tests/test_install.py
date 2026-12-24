@@ -28,6 +28,20 @@ fi
 exit 0
 """
 
+# `marketplace add` does not refetch a known marketplace: `install` finds the
+# plugin only after `marketplace update`.
+STALE_CLAUDE = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_LOG"
+if [ "$1 $2 $3" = "plugin marketplace update" ]; then
+    : > "$FAKE_STATE/fresh"
+fi
+if [ "$1 $2" = "plugin install" ] && [ ! -e "$FAKE_STATE/fresh" ]; then
+    echo "Plugin not found in marketplace" >&2
+    exit 1
+fi
+exit 0
+"""
+
 
 class InstallCase(unittest.TestCase):
     def setUp(self):
@@ -98,8 +112,18 @@ class PluginInstallTest(InstallCase):
             self.calls(),
             [
                 "plugin marketplace add gen0sec/skills --scope user",
+                "plugin marketplace update gen0sec-skills",
                 f"plugin install {PLUGIN_NAME}@gen0sec-skills --scope user",
             ],
+        )
+
+    def test_a_stale_marketplace_is_refreshed_before_the_install(self):
+        (self.bin / "claude").write_text(STALE_CLAUDE)
+        proc = self.run_install()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            [c.split()[1] for c in self.calls() if c.startswith("plugin ")],
+            ["marketplace", "marketplace", "install"],
         )
 
     def test_default_does_not_add_the_bundled_mcp_server_twice(self):
@@ -126,6 +150,7 @@ class PluginInstallTest(InstallCase):
             self.calls(),
             [
                 "plugin marketplace add gen0sec/skills --scope project",
+                "plugin marketplace update gen0sec-skills",
                 f"plugin install {PLUGIN_NAME}@gen0sec-skills --scope project",
             ],
         )
@@ -143,7 +168,7 @@ class PluginInstallTest(InstallCase):
     def test_no_mcp_still_installs_the_plugin_and_says_the_server_is_bundled(self):
         proc = self.run_install("--no-mcp")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(len(self.calls()), 3)
         self.assertIn("bundles", proc.stdout)
 
     def test_dry_run_prints_commands_and_runs_none(self):
@@ -151,6 +176,7 @@ class PluginInstallTest(InstallCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.calls(), [])
         self.assertIn("claude plugin marketplace add gen0sec/skills", proc.stdout)
+        self.assertIn("claude plugin marketplace update gen0sec-skills", proc.stdout)
         self.assertIn(
             f"claude plugin install {PLUGIN_NAME}@gen0sec-skills", proc.stdout
         )

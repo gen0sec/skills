@@ -1,7 +1,11 @@
 """Tests for the plugin manifest, the marketplace entry and the skills."""
 
 import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -13,7 +17,9 @@ MAX_FILE = 5 * 1024 * 1024
 KEBAB = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 RESERVED = {"claude-code-marketplace", "claude-plugins-official", "anthropic"}
 
-TOOL_RE = re.compile(r"`((?:validate|get|fetch|list)_[a-z0-9_]+)`")
+TOOL_VERBS = ("validate", "get", "fetch", "list")
+TOOL_RE = re.compile(r"`((?:{})_[a-z0-9_]+)`".format("|".join(TOOL_VERBS)))
+PROMPT_RE = re.compile(r"`([a-z0-9]+(?:_[a-z0-9]+)*_prompt)`")
 URI_RE = re.compile(r"\b([a-z]+context://[a-z-]+)")
 
 
@@ -29,7 +35,11 @@ def allowed_mcp_names():
 
 
 def named_mcp_items(text):
-    return set(TOOL_RE.findall(text)) | set(URI_RE.findall(text))
+    return (
+        set(TOOL_RE.findall(text))
+        | set(PROMPT_RE.findall(text))
+        | set(URI_RE.findall(text))
+    )
 
 
 def skill_dirs():
@@ -134,8 +144,46 @@ class SkillsTest(unittest.TestCase):
     def test_readme_names_the_plugin_and_the_rename(self):
         text = (ROOT / "README.md").read_text()
         self.assertIn("gen0sec@gen0sec-skills", text)
-        self.assertIn("gen0sec-management-api@gen0sec-skills", text)
+        self.assertIn("`gen0sec-management-api`", text)
         self.assertIn("version", text.lower())
+
+    def test_readme_refreshes_the_marketplace_and_does_not_reinstall(self):
+        text = (ROOT / "README.md").read_text()
+        self.assertGreaterEqual(text.count("marketplace update gen0sec-skills"), 2)
+        self.assertNotIn("uninstall gen0sec-management-api", text)
+        self.assertNotIn("2.1.275", text)
+
+
+class MakeLintTest(unittest.TestCase):
+    def lint_without_claude(self, ci):
+        tools = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tools, ignore_errors=True)
+        for tool in ("make", "ruff", "python3", "sh"):
+            found = shutil.which(tool)
+            if found is None:
+                self.skipTest(f"{tool} not found")
+            os.symlink(found, os.path.join(tools, tool))
+        env = {"PATH": tools, "HOME": tools}
+        if ci:
+            env["CI"] = "true"
+        return subprocess.run(
+            ["make", "lint"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_lint_fails_in_ci_when_claude_is_missing(self):
+        proc = self.lint_without_claude(ci=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("claude not found", proc.stderr)
+
+    def test_lint_skips_locally_when_claude_is_missing(self):
+        proc = self.lint_without_claude(ci=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("skipping plugin validate", proc.stdout)
 
 
 class McpNamesTest(unittest.TestCase):
@@ -163,6 +211,16 @@ class McpNamesTest(unittest.TestCase):
         found = named_mcp_items("Call `validate_nothing` and read wafcontext://nope.")
         self.assertEqual(found, {"validate_nothing", "wafcontext://nope"})
         self.assertFalse(found & allowed_mcp_names())
+
+    def test_a_fake_prompt_is_caught(self):
+        found = named_mcp_items("Use `invented_rule_prompt` and `get_nothing`.")
+        self.assertEqual(found, {"invented_rule_prompt", "get_nothing"})
+        self.assertEqual(found & allowed_mcp_names(), set())
+
+    def test_a_real_prompt_is_found_and_allowed(self):
+        found = named_mcp_items("Use `natural_waf_rule_generation_prompt`.")
+        self.assertEqual(found, {"natural_waf_rule_generation_prompt"})
+        self.assertLessEqual(found, allowed_mcp_names())
 
     def test_the_allow_list_has_the_validation_tools(self):
         self.assertLessEqual(
