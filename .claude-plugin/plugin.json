@@ -1,7 +1,7 @@
 {
   "name": "gen0sec",
   "displayName": "Gen0Sec",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Gen0Sec skills for Claude Code: manage workspace security rules through the Management API (firewall, smart firewall, WAF, access and rate-limit rules), and write and check rule expressions with the Gen0Sec MCP server.",
   "author": {
     "name": "Gen0Sec",
