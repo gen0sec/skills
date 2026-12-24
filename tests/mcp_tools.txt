@@ -1,0 +1,27 @@
+# The MCP tools, resources and prompts the Gen0Sec MCP server deploys.
+# One per line: `tool NAME`, `resource URI` or `prompt NAME`.
+# A skill may name only what is listed here (tests/test_plugin.py).
+tool validate_waf_expression
+tool validate_waf_expression_with_tests
+tool get_rule_fields
+tool get_waf_context
+tool get_management_rule_schema
+tool validate_synapse_config
+tool fetch_cve_vulnerability_template
+tool list_cve_sources
+tool fetch_cve_from_all_sources
+resource wafcontext://actions
+resource wafcontext://expressions
+resource wafcontext://fields
+resource wafcontext://functions
+resource wafcontext://operators
+resource wafcontext://values
+resource smartfirewallcontext://fields
+resource synapsecontext://config
+resource synapsecontext://security-rules
+resource synapsecontext://upstreams
+prompt natural_waf_rule_generation_prompt
+prompt cve_waf_rule_generation_prompt
+prompt smart_firewall_rule_generation_prompt
+prompt synapse_config_generation_prompt
+prompt synapse_rule_deployment_prompt

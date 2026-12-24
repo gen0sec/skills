@@ -7,11 +7,14 @@
   "metadata": {
     "description": "Claude skills for the Gen0Sec platform"
   },
+  "renames": {
+    "gen0sec-management-api": "gen0sec"
+  },
   "plugins": [
     {
-      "name": "gen0sec-management-api",
+      "name": "gen0sec",
       "source": "./",
-      "description": "Use the Gen0Sec Management API: firewall, smart firewall, WAF, access and rate-limit rules, with safe writes and spec-checked paths.",
+      "description": "Gen0Sec skills: manage workspace security rules through the Management API, and write and check WAF and smart firewall rule expressions.",
       "category": "security"
     }
   ]

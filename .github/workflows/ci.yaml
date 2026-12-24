@@ -20,6 +20,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: sudo apt-get install -y --no-install-recommends shellcheck
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install -g @anthropic-ai/claude-code@2.1.358
       - run: make install
       - run: make lint
       - run: make test

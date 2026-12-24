@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 import helpers
-from helpers import REFERENCES, SKILL_DIR, SKILL_MD, doc_files, norm_path
+from helpers import REFERENCES, SKILL_DIR, SKILL_MD, SKILLS_DIR, doc_files, norm_path
 
 import gen_operations  # isort: skip  (helpers puts scripts/ on sys.path)
 
@@ -47,27 +47,42 @@ def parse_frontmatter(text):
 
 
 class FrontmatterTest(unittest.TestCase):
-    def setUp(self):
-        self.assertTrue(SKILL_MD.is_file(), f"missing {SKILL_MD}")
-        self.meta, self.body = parse_frontmatter(SKILL_MD.read_text())
+    """Every skill under skills/ has valid frontmatter."""
+
+    def skills(self):
+        dirs = sorted(p for p in SKILLS_DIR.iterdir() if p.is_dir())
+        self.assertTrue(dirs)
+        return dirs
+
+    def parsed(self, skill):
+        md = skill / "SKILL.md"
+        self.assertTrue(md.is_file(), f"missing {md}")
+        return parse_frontmatter(md.read_text())
 
     def test_name_matches_directory(self):
-        self.assertEqual(self.meta["name"], "gen0sec-management-api")
-        self.assertEqual(self.meta["name"], SKILL_DIR.name)
-        self.assertRegex(self.meta["name"], r"^[a-z0-9-]{1,64}$")
+        for skill in self.skills():
+            meta, _ = self.parsed(skill)
+            self.assertEqual(meta["name"], skill.name)
+            self.assertRegex(meta["name"], r"^[a-z0-9-]{1,64}$")
 
     def test_description(self):
-        desc = self.meta["description"]
-        self.assertTrue(desc)
-        self.assertLessEqual(len(desc), 1024)
-        self.assertNotIn("<", desc)
-        self.assertRegex(desc, r"(?i)\buse when\b|\bwhen\b")
+        for skill in self.skills():
+            desc = self.parsed(skill)[0]["description"]
+            self.assertTrue(desc, skill.name)
+            self.assertLessEqual(len(desc), 1024, skill.name)
+            self.assertNotIn("<", desc, skill.name)
+            self.assertRegex(desc, r"(?i)\buse when\b|\bwhen\b", skill.name)
 
     def test_only_known_keys(self):
-        self.assertLessEqual(set(self.meta), {"name", "description"})
+        for skill in self.skills():
+            self.assertLessEqual(set(self.parsed(skill)[0]), {"name", "description"})
 
     def test_body_is_under_500_lines(self):
-        self.assertLess(len(self.body.splitlines()), 500)
+        for skill in self.skills():
+            self.assertLess(len(self.parsed(skill)[1].splitlines()), 500, skill.name)
+
+    def test_the_management_api_skill_keeps_its_name(self):
+        self.assertEqual(self.parsed(SKILL_DIR)[0]["name"], "gen0sec-management-api")
 
 
 class LinksTest(unittest.TestCase):

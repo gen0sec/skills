@@ -6,8 +6,7 @@ set -eu
 
 REPO="gen0sec/skills"
 MARKETPLACE="gen0sec-skills"
-PLUGIN="gen0sec-management-api"
-SKILL="gen0sec-management-api"
+PLUGIN="gen0sec"
 MCP_NAME="gen0sec"
 MCP_URL="https://mcp.gen0sec.com/mcp"
 TARBALL_URL="https://github.com/$REPO/archive/refs/heads/main.tar.gz"
@@ -17,7 +16,7 @@ usage() {
     cat <<'EOF'
 Usage: install.sh [--no-mcp] [--no-skill] [--scope user|project] [--dry-run] [--force]
 
-Install the Gen0Sec skill and connect the Gen0Sec MCP server in Claude Code.
+Install the Gen0Sec plugin (its skills) and connect the Gen0Sec MCP server in Claude Code.
 
   --no-mcp       do not run `claude mcp add` (the plugin still bundles the server)
   --no-skill     do not install the plugin; only connect the MCP server
@@ -60,18 +59,18 @@ Next steps:
 EOF
 }
 
-# copy_skill: fallback for a machine with no `claude` CLI.
+# copy_skill: fallback for a machine with no `claude` CLI. Copies every skill
+# of the plugin.
 copy_skill() {
     if [ "$SCOPE" = project ]; then
         dest_root="$PWD/.claude/skills"
     else
         dest_root="${HOME:?HOME is not set}/.claude/skills"
     fi
-    dest="$dest_root/$SKILL"
     src="${GEN0SEC_SKILLS_TARBALL:-$TARBALL_URL}"
 
     if [ "$DRY_RUN" = 1 ]; then
-        say "would run: download $src and copy skills/$SKILL to $dest"
+        say "would run: download $src and copy its skills/* to $dest_root"
         return 0
     fi
 
@@ -94,26 +93,41 @@ copy_skill() {
     esac
     mkdir "$work/x"
     tar -xzf "$work/repo.tar.gz" -C "$work/x"
-    from=$(find "$work/x" -type d -path "*/skills/$SKILL" -print | head -n 1)
-    if [ -z "$from" ] || [ ! -f "$from/SKILL.md" ]; then
-        err "the archive does not contain skills/$SKILL"
+    root=$(find "$work/x" -mindepth 2 -maxdepth 2 -type d -name skills -print | head -n 1)
+    found=0
+    if [ -n "$root" ]; then
+        for from in "$root"/*/; do
+            [ -f "${from}SKILL.md" ] && found=1
+        done
+    fi
+    if [ "$found" = 0 ]; then
+        err "the archive does not contain any skill under skills/"
         return 1
     fi
 
-    if [ -e "$dest" ]; then
-        if diff -r "$from" "$dest" >/dev/null 2>&1; then
-            say "The skill at $dest is up to date."
-            return 0
-        fi
-        if [ "$FORCE" != 1 ]; then
+    # Check every skill first, so a refusal leaves nothing half copied.
+    for from in "$root"/*/; do
+        [ -f "${from}SKILL.md" ] || continue
+        dest="$dest_root/$(basename "$from")"
+        if [ -e "$dest" ] && [ "$FORCE" != 1 ] && ! diff -r "$from" "$dest" >/dev/null 2>&1; then
             err "$dest exists and differs; rerun with --force to overwrite it"
             return 1
         fi
-        rm -rf "$dest"
-    fi
-    mkdir -p "$dest_root"
-    cp -R "$from" "$dest"
-    say "Copied the skill to $dest"
+    done
+    for from in "$root"/*/; do
+        [ -f "${from}SKILL.md" ] || continue
+        dest="$dest_root/$(basename "$from")"
+        if [ -e "$dest" ]; then
+            if diff -r "$from" "$dest" >/dev/null 2>&1; then
+                say "The skill at $dest is up to date."
+                continue
+            fi
+            rm -rf "$dest"
+        fi
+        mkdir -p "$dest_root"
+        cp -R "${from%/}" "$dest"
+        say "Copied the skill to $dest"
+    done
 }
 
 main() {
@@ -170,6 +184,8 @@ main() {
         # The plugin declares the MCP server in its .mcp.json, so installing it
         # connects the server. `claude mcp add` would make a second one.
         run claude plugin marketplace add "$REPO" --scope "$SCOPE"
+        # `add` does not refetch a marketplace the machine already knows.
+        run claude plugin marketplace update "$MARKETPLACE"
         run claude plugin install "$PLUGIN@$MARKETPLACE" --scope "$SCOPE"
         if [ "$WANT_MCP" = 0 ]; then
             say "The plugin bundles the Gen0Sec MCP server. To keep it off, toggle it off in /mcp."

@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL = ROOT / "install.sh"
 SKILL_NAME = "gen0sec-management-api"
+PLUGIN_NAME = "gen0sec"
 SENTINEL = "g0s-sentinel-0123456789abcdef"
 SYSTEM_PATH = "/usr/bin:/bin"
 
@@ -23,6 +24,20 @@ if [ "$1 $2" = "mcp get" ]; then
 fi
 if [ "$1 $2" = "mcp add" ]; then
     : > "$FAKE_STATE/mcp"
+fi
+exit 0
+"""
+
+# `marketplace add` does not refetch a known marketplace: `install` finds the
+# plugin only after `marketplace update`.
+STALE_CLAUDE = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_LOG"
+if [ "$1 $2 $3" = "plugin marketplace update" ]; then
+    : > "$FAKE_STATE/fresh"
+fi
+if [ "$1 $2" = "plugin install" ] && [ ! -e "$FAKE_STATE/fresh" ]; then
+    echo "Plugin not found in marketplace" >&2
+    exit 1
 fi
 exit 0
 """
@@ -78,13 +93,14 @@ class InstallCase(unittest.TestCase):
             return []
         return self.log.read_text().splitlines()
 
-    def make_tarball(self, body="skill v1\n"):
+    def make_tarball(self, body="skill v1\n", names=(SKILL_NAME,)):
         path = self.tmp / "repo.tar.gz"
         with tarfile.open(path, "w:gz") as tar:
             data = body.encode()
-            info = tarfile.TarInfo(f"skills-main/skills/{SKILL_NAME}/SKILL.md")
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
+            for name in names:
+                info = tarfile.TarInfo(f"skills-main/skills/{name}/SKILL.md")
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
         return path
 
 
@@ -96,8 +112,18 @@ class PluginInstallTest(InstallCase):
             self.calls(),
             [
                 "plugin marketplace add gen0sec/skills --scope user",
-                f"plugin install {SKILL_NAME}@gen0sec-skills --scope user",
+                "plugin marketplace update gen0sec-skills",
+                f"plugin install {PLUGIN_NAME}@gen0sec-skills --scope user",
             ],
+        )
+
+    def test_a_stale_marketplace_is_refreshed_before_the_install(self):
+        (self.bin / "claude").write_text(STALE_CLAUDE)
+        proc = self.run_install()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            [c.split()[1] for c in self.calls() if c.startswith("plugin ")],
+            ["marketplace", "marketplace", "install"],
         )
 
     def test_default_does_not_add_the_bundled_mcp_server_twice(self):
@@ -124,7 +150,8 @@ class PluginInstallTest(InstallCase):
             self.calls(),
             [
                 "plugin marketplace add gen0sec/skills --scope project",
-                f"plugin install {SKILL_NAME}@gen0sec-skills --scope project",
+                "plugin marketplace update gen0sec-skills",
+                f"plugin install {PLUGIN_NAME}@gen0sec-skills --scope project",
             ],
         )
 
@@ -141,7 +168,7 @@ class PluginInstallTest(InstallCase):
     def test_no_mcp_still_installs_the_plugin_and_says_the_server_is_bundled(self):
         proc = self.run_install("--no-mcp")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(len(self.calls()), 3)
         self.assertIn("bundles", proc.stdout)
 
     def test_dry_run_prints_commands_and_runs_none(self):
@@ -149,7 +176,10 @@ class PluginInstallTest(InstallCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.calls(), [])
         self.assertIn("claude plugin marketplace add gen0sec/skills", proc.stdout)
-        self.assertIn(f"claude plugin install {SKILL_NAME}@gen0sec-skills", proc.stdout)
+        self.assertIn("claude plugin marketplace update gen0sec-skills", proc.stdout)
+        self.assertIn(
+            f"claude plugin install {PLUGIN_NAME}@gen0sec-skills", proc.stdout
+        )
 
     def test_help(self):
         proc = self.run_install("-h")
@@ -236,6 +266,28 @@ class NoClaudeTest(InstallCase):
         )
         self.assertIn("GEN0SEC_API_KEY", proc.stdout)
         self.assert_temp_dir_removed()
+
+    def test_no_claude_copies_every_skill_of_the_plugin(self):
+        tar = self.make_tarball(names=(SKILL_NAME, "gen0sec-rules"))
+        proc = self.run_install(
+            with_claude=False, extra_env={"GEN0SEC_SKILLS_TARBALL": str(tar)}
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for name in (SKILL_NAME, "gen0sec-rules"):
+            skill = self.home / ".claude" / "skills" / name / "SKILL.md"
+            self.assertEqual(skill.read_text(), "skill v1\n", name)
+
+    def test_one_different_skill_stops_the_copy_before_any_write(self):
+        dest = self.home / ".claude" / "skills" / "gen0sec-rules"
+        dest.mkdir(parents=True)
+        (dest / "SKILL.md").write_text("my edits\n")
+        tar = self.make_tarball(names=(SKILL_NAME, "gen0sec-rules"))
+        proc = self.run_install(
+            with_claude=False, extra_env={"GEN0SEC_SKILLS_TARBALL": str(tar)}
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("--force", proc.stderr)
+        self.assertFalse((self.home / ".claude" / "skills" / SKILL_NAME).exists())
 
     def test_copy_is_idempotent(self):
         env = {"GEN0SEC_SKILLS_TARBALL": str(self.make_tarball())}
