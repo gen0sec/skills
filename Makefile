@@ -17,6 +17,8 @@ lint: ## Check formatting and style
 	ruff check .
 	ruff format --check .
 	$(PYTHON) -m json.tool .claude-plugin/marketplace.json > /dev/null
+	$(PYTHON) -m json.tool .mcp.json > /dev/null
+	@if command -v shellcheck >/dev/null 2>&1; then shellcheck install.sh; else echo "shellcheck not found, checking syntax only"; sh -n install.sh; fi
 
 fmt: ## Format the Python code
 	ruff format .
