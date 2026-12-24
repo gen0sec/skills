@@ -111,7 +111,7 @@ class MarketplaceEntryTest(unittest.TestCase):
 class SkillsTest(unittest.TestCase):
     def test_there_are_skills(self):
         names = {p.name for p in skill_dirs()}
-        self.assertIn("gen0sec-management-api", names)
+        self.assertLessEqual({"gen0sec-management-api", "gen0sec-rules"}, names)
 
     def test_no_symlinks_and_no_large_files(self):
         for path in ROOT.rglob("*"):
@@ -149,6 +149,15 @@ class McpNamesTest(unittest.TestCase):
                 for name in found:
                     self.assertIn(name, allowed, f"{md.relative_to(ROOT)}: {name}")
         self.assertTrue(seen, "no skill names an MCP tool")
+
+    def test_the_rules_skill_names_the_validation_tools(self):
+        text = (SKILLS / "gen0sec-rules" / "SKILL.md").read_text()
+        for name in (
+            "validate_waf_expression",
+            "validate_waf_expression_with_tests",
+            "get_rule_fields",
+        ):
+            self.assertIn(f"`{name}`", text)
 
     def test_a_fake_tool_is_caught(self):
         found = named_mcp_items("Call `validate_nothing` and read wafcontext://nope.")
