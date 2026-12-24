@@ -446,7 +446,7 @@ class WriteTest(unittest.TestCase):
             self.assertIn("if_match", r.stderr)
 
     def test_batch_refuses_blank_wildcard_and_non_string_if_match(self):
-        for etag in (" ", "   ", "*", " * ", 1):
+        for etag in (" ", "   ", "*", " * ", "\t*", "*\n", "\u3000*\u00a0", 1):
             for method in ("PUT", "DELETE"):
                 op = {"method": method, "path": f"waf-rules/{RULE}", "if_match": etag}
                 with Stub() as s:
@@ -584,7 +584,7 @@ class WriteTest(unittest.TestCase):
         self.assertEqual((r1.returncode, r2.returncode), (2, 2))
 
     def test_a_blank_or_wildcard_if_match_is_refused_and_nothing_is_sent(self):
-        for etag in ("", " ", "   ", "*", " * "):
+        for etag in ("", " ", "   ", "\t", "*", " * "):
             with Stub() as s:
                 r1 = run(["delete", ONE, "--if-match", etag], s.url)
                 r2 = run(
